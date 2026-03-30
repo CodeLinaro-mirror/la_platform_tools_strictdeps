@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
+import dataclasses
 import os
 import os.path
 import sys
@@ -13,14 +14,12 @@ import traceback
 
 from absl import app
 from absl import flags
-import attr
-import termcolor
 
 from google3.devtools.python.blaze.strictdeps import ast_util
 from google3.devtools.python.blaze.strictdeps import parse_module_specs
 from google3.devtools.python.blaze.strictdeps import strict_extra_modules
 from google3.devtools.python.stdlib_info import stdlib_info
-from google3.pyglib.flags.contrib import dict_flag
+from . import dict_flag
 
 # Mapping of (module name, from name) -> (line number, source code)
 _FoundImports = Mapping[tuple[str, str], tuple[int, str]]
@@ -102,11 +101,11 @@ _DEP_MODULE_SPEC_PATHS = flags.DEFINE_multi_string(
 )
 
 
-@attr.s
+@dataclasses.dataclass()
 class _ErrorInfo:
-  line_num: int = attr.ib()
-  source: str = attr.ib()
-  error_msg: str = attr.ib()
+  line_num: int
+  source: str
+  error_msg: str
 
 
 class _ModuleRegistry:
@@ -480,7 +479,8 @@ def _magenta_bold(s: str) -> str:
 
 
 def _bold(s: str, color: str) -> str:
-  return termcolor.colored(s, color=color, attrs=['bold'])
+  # Stubbed out so that we don't need to import the termcolor library
+  return s
 
 
 def _touch_output(filename: str) -> None:

@@ -2,7 +2,6 @@
 
 from typing import Mapping, Optional, Text, Tuple
 
-from google3.devtools.python.blaze import source_tooling_constants
 from google3.devtools.python.stdlib_info import base
 from google3.devtools.python.stdlib_info import v3_11
 from google3.devtools.python.stdlib_info import v3_12
@@ -15,7 +14,7 @@ Stdlib = base.Stdlib
 
 # Major -> minor version mapping
 _DEFAULT_MINOR_VERSIONS = {
-    3: source_tooling_constants.PYTHON_MINOR_VERSION,
+    3: 13,
 }
 
 _DEFAULT_IMPL = 'cpython'
