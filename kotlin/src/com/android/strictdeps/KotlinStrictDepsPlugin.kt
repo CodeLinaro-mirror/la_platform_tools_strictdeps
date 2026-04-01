@@ -14,52 +14,39 @@
  * limitations under the License.
  */
 
+@file:OptIn(
+    org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class,
+    org.jetbrains.kotlin.DeprecatedForRemovalCompilerApi::class,
+)
+
 package com.android.strictdeps
 
 import com.google.auto.service.AutoService
+import java.io.File
+import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.compiler.plugin.AbstractCliOption
 import org.jetbrains.kotlin.compiler.plugin.CliOption
 import org.jetbrains.kotlin.compiler.plugin.CommandLineProcessor
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
+import org.jetbrains.kotlin.config.CommonConfigurationKeys
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.CompilerConfigurationKey
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.analysis.checkers.declaration.DeclarationCheckers
+import org.jetbrains.kotlin.fir.analysis.checkers.expression.ExpressionCheckers
+import org.jetbrains.kotlin.fir.analysis.extensions.FirAdditionalCheckersExtension
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 
-/**
- * KotlinStrictDeps Plugin
- *
- * This compiler plugin enforces strict dependencies on Kotlin compilations. It ensures that any
- * types referenced in the current compilation are provided directly by the module's dependencies,
- * preventing implicit/transitive usage.
- *
- * Reference:
- * https://github.com/bazelbuild/rules_kotlin/tree/master/src/main/kotlin/io/bazel/kotlin/plugin/jdeps
- *
- * **Architecture Alignment Note**: While the core analysis logic aligns with the strict dependency
- * checks in Bazel's `rules_kotlin`, the integration mechanics differ significantly.
- *
- * In contrast to Bazel which might embed its FIR analysis into its worker pipeline, this
- * implementation is tailored for the Android Build System (Soong), utilizing the standard
- * `CompilerPluginRegistrar` and `CommandLineProcessor` interfaces to interact seamlessly with K2
- * `kotlinc` via standard `-Xplugin` injection on top of AOSP's generated `.rsp` files.
- */
-
-/**
- * Unique identifier for this plugin. This is required by the CommandLineProcessor interface so that
- * `kotlinc` knows to route plugin configuration arguments (e.g. `-P
- * plugin:com.android.strictdeps:rsp=...`) to our processor.
- */
 const val KOTLIN_STRICT_DEPS_PLUGIN_ID = "com.android.strictdeps"
 const val RSP_OPTION_NAME = "rsp"
 const val LEVEL_OPTION_NAME = "level"
+const val EXEMPT_OPTION_NAME = "exempt"
 
-/**
- * Type-safe keys used to store/retrieve the path to the strict dependencies configuration file
- * (typically an AOSP generated `.rsp` file containing direct dependency jars) and the enforcement
- * level within the Kotlin compiler's shared configuration map.
- */
 val RSP_FILE_KEY = CompilerConfigurationKey.create<String>(RSP_OPTION_NAME)
 val LEVEL_KEY = CompilerConfigurationKey.create<String>(LEVEL_OPTION_NAME)
+val EXEMPT_FILE_KEY = CompilerConfigurationKey.create<String>(EXEMPT_OPTION_NAME)
 
 @OptIn(ExperimentalCompilerApi::class)
 @AutoService(CommandLineProcessor::class)
@@ -70,13 +57,19 @@ class KotlinStrictDepsCommandLineProcessor : CommandLineProcessor {
           CliOption(
               RSP_OPTION_NAME,
               "<path>",
-              "Missing required configuration file argument.",
+              "Missing .rsp file",
               required = true,
           ),
           CliOption(
               LEVEL_OPTION_NAME,
               "<level>",
               "Enforcement level (warn, error).",
+              required = false,
+          ),
+          CliOption(
+              EXEMPT_OPTION_NAME,
+              "<path>",
+              "Exempt JARs file",
               required = false,
           ),
       )
@@ -89,6 +82,7 @@ class KotlinStrictDepsCommandLineProcessor : CommandLineProcessor {
     when (option.optionName) {
       RSP_OPTION_NAME -> configuration.put(RSP_FILE_KEY, value)
       LEVEL_OPTION_NAME -> configuration.put(LEVEL_KEY, value)
+      EXEMPT_OPTION_NAME -> configuration.put(EXEMPT_FILE_KEY, value)
       else ->
           throw IllegalArgumentException(
               "[KotlinStrictDeps] Unexpected config option ${option.optionName}"
@@ -97,13 +91,6 @@ class KotlinStrictDepsCommandLineProcessor : CommandLineProcessor {
   }
 }
 
-/**
- * The primary execution entry point for the Strict Deps compiler plugin.
- *
- * `CompilerPluginRegistrar` (which natively replaces the legacy K1 `ComponentRegistrar`) tells the
- * Kotlin compiler engine exactly which K2/FIR extension points our strict dependency analysis logic
- * needs to hook into!
- */
 @OptIn(ExperimentalCompilerApi::class)
 @AutoService(CompilerPluginRegistrar::class)
 class KotlinStrictDepsRegistrar : CompilerPluginRegistrar() {
@@ -112,9 +99,75 @@ class KotlinStrictDepsRegistrar : CompilerPluginRegistrar() {
   override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
     val rspFile =
         configuration.get(RSP_FILE_KEY)
-            ?: throw IllegalArgumentException(
-                "[KotlinStrictDeps] Missing required configuration file argument."
-            )
+            ?: throw IllegalArgumentException("[KotlinStrictDeps] Missing .rsp file")
     val level = configuration.get(LEVEL_KEY) ?: "error"
+    val isErrorMode = level != "warn"
+
+    val directDepsPaths = File(rspFile).readLines().map { File(it).absolutePath }.toSet()
+
+    // The exemptions file contains a list of absolute paths (for JARs) to bypass checking.
+    // This allows us to silence noise for trusted platform-level libraries that Soong
+    // provides automatically without demanding explicit dependencies in every module
+    // (e.g., androidx.annotation.jar).
+    val exemptFile = configuration.get(EXEMPT_FILE_KEY)
+    val exemptJarsPaths =
+        if (exemptFile != null) {
+          File(exemptFile).readLines().map { File(it).absolutePath }.toSet()
+        } else {
+          emptySet()
+        }
+    val messageCollector =
+        configuration.get(CommonConfigurationKeys.MESSAGE_COLLECTOR_KEY, MessageCollector.NONE)
+
+    FirExtensionRegistrarAdapter.registerExtension(
+        StrictDepsFirExtensions(directDepsPaths, exemptJarsPaths, isErrorMode, messageCollector)
+    )
   }
+}
+
+internal class StrictDepsFirExtensions(
+    private val allowedJars: Set<String>,
+    private val exemptJars: Set<String>,
+    private val isErrorMode: Boolean,
+    private val messageCollector: MessageCollector,
+) : FirExtensionRegistrar() {
+  override fun ExtensionRegistrarContext.configurePlugin() {
+    +{ session: FirSession ->
+      StrictDepsFirCheckersExtension(
+          session,
+          allowedJars,
+          exemptJars,
+          isErrorMode,
+          messageCollector,
+      )
+    }
+  }
+}
+
+internal class StrictDepsFirCheckersExtension(
+    session: FirSession,
+    allowedJars: Set<String>,
+    exemptJars: Set<String>,
+    isErrorMode: Boolean,
+    messageCollector: MessageCollector,
+) : FirAdditionalCheckersExtension(session) {
+
+  private val classUsageRecorder =
+      ClassUsageRecorder(allowedJars, exemptJars, isErrorMode, messageCollector)
+
+  override val declarationCheckers: DeclarationCheckers =
+      object : DeclarationCheckers() {
+        override val basicDeclarationCheckers = setOf(BasicDeclarationChecker(classUsageRecorder))
+        override val fileCheckers = setOf(FileChecker(classUsageRecorder))
+        override val classLikeCheckers = setOf(ClassLikeChecker(classUsageRecorder))
+        override val functionCheckers = setOf(FunctionChecker(classUsageRecorder))
+        override val callableDeclarationCheckers = setOf(CallableChecker(classUsageRecorder))
+      }
+
+  override val expressionCheckers: ExpressionCheckers =
+      object : ExpressionCheckers() {
+        override val qualifiedAccessExpressionCheckers =
+            setOf(QualifiedAccessChecker(classUsageRecorder))
+        override val resolvedQualifierCheckers = setOf(ResolvedQualifierChecker(classUsageRecorder))
+      }
 }
