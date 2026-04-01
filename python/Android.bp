@@ -1,0 +1,26 @@
+package {
+    default_visibility: ["//visibility:private"],
+}
+
+python_binary_host {
+    name: "python_strict_deps_checker",
+    main: "strict_deps_checker.py",
+    srcs: ["**/*.py"],
+    exclude_srcs: [
+        "*_test.py",
+        "tests/**/*.py",
+    ],
+    libs: [
+        "absl-py",
+        "stdlib_info",
+    ],
+    pkg_path: "google3/devtools/python/blaze/strictdeps",
+}
+
+python_library_host {
+    name: "stdlib_info",
+    srcs: [
+        "stdlib_info/*.py",
+    ],
+    pkg_path: "google3/devtools/python",
+}
