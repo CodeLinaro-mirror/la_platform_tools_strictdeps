@@ -110,7 +110,7 @@ public final class JavaStrictDepsPlugin implements Plugin {
             List<String> lines = Files.readAllLines(rspFile);
             for (String line : lines) {
                 if (!line.trim().isEmpty()) {
-                    allowedJars.add(Paths.get(line.trim()).toAbsolutePath().toString());
+                    allowedJars.add(line.trim());
                 }
             }
         } catch (IOException e) {
@@ -133,11 +133,7 @@ public final class JavaStrictDepsPlugin implements Plugin {
                     for (String line : lines) {
                         String trimmed = line.trim();
                         if (!trimmed.isEmpty()) {
-                            if (trimmed.endsWith(".jar")) {
-                                exemptions.add(Paths.get(trimmed).toAbsolutePath().toString());
-                            } else {
-                                exemptions.add(trimmed);
-                            }
+                            exemptions.add(trimmed);
                         }
                     }
                 } catch (IOException e) {
@@ -319,25 +315,29 @@ public final class JavaStrictDepsPlugin implements Plugin {
                 return null;
             }
 
-            String absoluteJarPath = Paths.get(jarPath).toAbsolutePath().toString();
-            if (context.exemptions.contains(absoluteJarPath)) {
+            String relJarPath =
+                    java.nio.file.Paths.get("")
+                            .toAbsolutePath()
+                            .relativize(java.nio.file.Paths.get(jarPath).toAbsolutePath())
+                            .toString();
+            if (context.exemptions.contains(relJarPath)) {
                 return null;
             }
 
-            return absoluteJarPath;
+            return relJarPath;
         }
 
         private void collectExplicitDependency(
-                String absoluteJarPath, ClassSymbol classSym, Tree reportNode) {
-            if (!context.allowedJars.contains(absoluteJarPath)) {
-                if (context.violatingJars.add(absoluteJarPath)) {
+                String relJarPath, ClassSymbol classSym, Tree reportNode) {
+            if (!context.allowedJars.contains(relJarPath)) {
+                if (context.violatingJars.add(relJarPath)) {
                     String msg =
                             String.format(
                                     "\n"
                                             + "** Strict Dependencies Violation **\n"
                                             + "Uses class '%s' from %s, which is not a direct"
                                             + " dependency.\n",
-                                    classSym.getQualifiedName(), absoluteJarPath);
+                                    classSym.getQualifiedName(), relJarPath);
                     context.trees.printMessage(
                             context.warnMode ? Diagnostic.Kind.WARNING : Diagnostic.Kind.ERROR,
                             msg,

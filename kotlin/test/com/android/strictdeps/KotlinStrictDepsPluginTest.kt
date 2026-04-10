@@ -58,13 +58,14 @@ class KotlinStrictDepsPluginTest {
     val classFile = File(tempFolder.root, "com/example/DummyDependency.class")
     assertTrue(classFile.exists())
 
-    dummyJar = tempFolder.newFile("dummy.jar")
-    ZipOutputStream(FileOutputStream(dummyJar)).use { zos ->
+    val absDummyJar = tempFolder.newFile("dummy.jar")
+    ZipOutputStream(FileOutputStream(absDummyJar)).use { zos ->
       zos.putNextEntry(ZipEntry("com/example/DummyDependency.class"))
       val bytes = Files.readAllBytes(classFile.toPath())
       zos.write(bytes, 0, bytes.size)
       zos.closeEntry()
     }
+    dummyJar = absDummyJar.relativeTo(File("").absoluteFile)
 
     pluginPath =
         File(KotlinStrictDepsRegistrar::class.java.protectionDomain.codeSource.location.toURI())
@@ -213,10 +214,12 @@ class KotlinStrictDepsPluginTest {
   fun testStrictDepsAllowed() {
     val populatedRsp = tempFolder.newFile("populated.rsp")
 
-    val allowedJars = mutableListOf(dummyJar.absolutePath)
+    val baseDir = java.nio.file.Paths.get("").toAbsolutePath()
+    val allowedJars = mutableListOf(dummyJar.path)
     System.getProperty("java.class.path").split(File.pathSeparatorChar).forEach {
       if (it.endsWith(".jar")) {
-        allowedJars.add(it)
+        val p = java.nio.file.Paths.get(it).toAbsolutePath()
+        allowedJars.add(baseDir.relativize(p).toString())
       }
     }
     populatedRsp.writeText(allowedJars.joinToString("\n"))
@@ -232,7 +235,7 @@ class KotlinStrictDepsPluginTest {
   fun testExemptionsListSuppressesViolation() {
     val emptyRsp = tempFolder.newFile("empty3.rsp")
     val exemptRsp = tempFolder.newFile("exempt.rsp")
-    exemptRsp.writeText(dummyJar.absolutePath)
+    exemptRsp.writeText(dummyJar.path)
 
     val output =
         compileWithPlugin(

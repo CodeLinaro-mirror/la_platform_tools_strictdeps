@@ -75,13 +75,18 @@ public class JavaStrictDepsPluginTest {
         assertTrue(classFile.exists());
 
         // Package it into a JAR (the plugin only checks jar: URIs)
-        dummyJar = tempFolder.newFile("dummy.jar");
-        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(dummyJar))) {
+        File absDummyJar = tempFolder.newFile("dummy.jar");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(absDummyJar))) {
             zos.putNextEntry(new ZipEntry("com/example/DummyDependency.class"));
             byte[] bytes = Files.readAllBytes(classFile.toPath());
             zos.write(bytes, 0, bytes.length);
             zos.closeEntry();
         }
+        dummyJar =
+                java.nio.file.Paths.get("")
+                        .toAbsolutePath()
+                        .relativize(absDummyJar.toPath().toAbsolutePath())
+                        .toFile();
     }
 
     private DiagnosticCollector<JavaFileObject> compileWithPluginWithSource(
@@ -180,7 +185,7 @@ public class JavaStrictDepsPluginTest {
     @Test
     public void testStrictDepsAllowed() throws Exception {
         File populatedRsp = tempFolder.newFile("populated.rsp");
-        Files.write(populatedRsp.toPath(), dummyJar.getAbsolutePath().getBytes());
+        Files.write(populatedRsp.toPath(), dummyJar.getPath().getBytes());
 
         // Module legitimately declares dummy.jar in its deps
         DiagnosticCollector<JavaFileObject> diagnostics =
@@ -202,7 +207,7 @@ public class JavaStrictDepsPluginTest {
     public void testStrictDepsExemptJars() throws Exception {
         File emptyRsp = tempFolder.newFile("empty_exempt.rsp");
         File exemptJarsFile = tempFolder.newFile("exempt_jars.txt");
-        Files.write(exemptJarsFile.toPath(), dummyJar.getAbsolutePath().getBytes());
+        Files.write(exemptJarsFile.toPath(), dummyJar.getPath().getBytes());
 
         DiagnosticCollector<JavaFileObject> diagnostics =
                 compileWithPluginWithSource(

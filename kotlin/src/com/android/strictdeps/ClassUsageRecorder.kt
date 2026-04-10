@@ -16,7 +16,6 @@
 
 package com.android.strictdeps
 
-import java.io.File
 import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.cli.common.messages.MessageCollector
@@ -142,13 +141,17 @@ class ClassUsageRecorder(
     if (bangIndex == -1) return
 
     val jarPath = path.substringBefore("!/").removePrefix("jar:file:")
-    val absolutePath = File(jarPath).absolutePath
+    val relJarPath =
+        java.nio.file.Paths.get("")
+            .toAbsolutePath()
+            .relativize(java.nio.file.Paths.get(jarPath).toAbsolutePath())
+            .toString()
 
-    if (exemptJars.contains(absolutePath)) return
-    if (!allowedJars.contains(absolutePath)) {
+    if (exemptJars.contains(relJarPath)) return
+    if (!allowedJars.contains(relJarPath)) {
       val missingClassName = classId?.asSingleFqName()?.asString() ?: path.substringAfter("!/")
       val msg =
-          "\n** Strict Dependencies Violation **\nUses class '$missingClassName' from $absolutePath, which is not a direct dependency. Please add to your build dependencies.\n"
+          "\n** Strict Dependencies Violation **\nUses class '$missingClassName' from $relJarPath, which is not a direct dependency. Please add to your build dependencies.\n"
 
       val severity =
           if (isErrorMode) CompilerMessageSeverity.ERROR else CompilerMessageSeverity.WARNING
