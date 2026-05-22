@@ -62,6 +62,10 @@ internal class QualifiedAccessChecker(
           reporter,
           expression.source,
           collectTypeArguments = false,
+          // The return type of a function/property call is determined by its declaration.
+          // We set `isExplicit = false` because the caller is not responsible for explicitly
+          // declaring dependencies on return types they don't directly assign or reference.
+          isExplicit = false,
       )
     }
 
@@ -76,7 +80,16 @@ internal class QualifiedAccessChecker(
     expression.calleeReference.toResolvedFunctionSymbol()?.valueParameterSymbols?.forEach {
         valueParam ->
       valueParam.resolvedReturnTypeRef.let {
-        classUsageRecorder.recordTypeRef(it, context, reporter, expression.source)
+        classUsageRecorder.recordTypeRef(
+            it,
+            context,
+            reporter,
+            expression.source,
+            // Parameter types (including default values) belong to the called function's signature.
+            // The caller is not responsible for declaring these types explicitly, so we set
+            // `isExplicit = false` to prevent false-positive strict deps violations.
+            isExplicit = false,
+        )
       }
     }
     // track fun arguments actually passed
@@ -96,7 +109,16 @@ internal class QualifiedAccessChecker(
     // track dispatch receiver
     expression.dispatchReceiver?.resolvedType?.let {
       if (!it.isUnit) {
-        classUsageRecorder.recordConeType(it, context, reporter, expression.source)
+        classUsageRecorder.recordConeType(
+            it,
+            context,
+            reporter,
+            expression.source,
+            // The dispatch receiver is resolved implicitly during member/extension selection.
+            // Since the caller does not explicitly name the receiver type in the access block,
+            // we set `isExplicit = false` to bypass strict deps checks.
+            isExplicit = false,
+        )
       }
     }
   }

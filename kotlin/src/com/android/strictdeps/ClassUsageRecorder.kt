@@ -108,7 +108,11 @@ class ClassUsageRecorder(
 
     if (firClass is FirClassSymbol<*>) {
       firClass.resolvedSuperTypeRefs.forEach {
-        recordTypeRef(it, context, reporter, source, collectTypeArguments, false)
+        // set `isExplicit = true` for transitively resolved supertypes during inheritance.
+        // During class/interface inheritance, the compiler requires all parent classes/interfaces
+        // to be present on the compilation classpath. We must explicitly enforce strict deps
+        // checks on them to prevent transitive classpath leakage.
+        recordTypeRef(it, context, reporter, source, collectTypeArguments, true)
       }
       if (collectTypeArguments) {
         firClass.typeParameterSymbols

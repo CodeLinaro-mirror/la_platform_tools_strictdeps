@@ -99,22 +99,27 @@ class KotlinStrictDepsPluginTest {
       rspPath: String?,
       level: String = "error",
       exemptionsRspPath: String? = null,
+      customClasspath: String? = null,
+      outputDir: File? = null,
+      sourceFileName: String = "TestClass.kt",
   ): String {
-    val sourceFile = tempFolder.newFile("TestClass.kt")
+    val sourceFile = tempFolder.newFile(sourceFileName)
     FileOutputStream(sourceFile).use { out -> out.write(sourceCode.toByteArray()) }
 
     val compiler = K2JVMCompiler()
 
     // Pass the entire test runner classpath so K2JVMCompiler can find kotlin-stdlib for kotlin.Any
     val runtimeClassPath = System.getProperty("java.class.path")
+    val cp = customClasspath ?: "${dummyJar.absolutePath}${File.pathSeparator}$runtimeClassPath"
+    val outDir = outputDir ?: tempFolder.newFolder("out")
 
     val argsList =
         mutableListOf(
             "-Xplugin=$pluginPath",
             "-cp",
-            "${dummyJar.absolutePath}${File.pathSeparator}$runtimeClassPath",
+            cp,
             "-d",
-            tempFolder.newFolder("out").absolutePath,
+            outDir.absolutePath,
             "-language-version",
             "2.0",
             "-no-stdlib",
@@ -212,18 +217,7 @@ class KotlinStrictDepsPluginTest {
 
   @Test
   fun testStrictDepsAllowed() {
-    val populatedRsp = tempFolder.newFile("populated.rsp")
-
-    val baseDir = java.nio.file.Paths.get("").toAbsolutePath()
-    val allowedJars = mutableListOf(dummyJar.path)
-    System.getProperty("java.class.path").split(File.pathSeparatorChar).forEach {
-      if (it.endsWith(".jar")) {
-        val p = java.nio.file.Paths.get(it).toAbsolutePath()
-        allowedJars.add(baseDir.relativize(p).toString())
-      }
-    }
-    populatedRsp.writeText(allowedJars.joinToString("\n"))
-
+    val populatedRsp = createRspFile("populated.rsp", dummyJar.path)
     val output = compileWithPlugin(rspPath = populatedRsp.absolutePath, level = "error")
 
     if (output.contains("Strict Dependencies Violation")) {
@@ -317,5 +311,166 @@ class KotlinStrictDepsPluginTest {
         "Expected violation for ResolvedQualifierChecker. Output: $output",
         output.contains("error:") && output.contains("Strict Dependencies Violation"),
     )
+  }
+
+  /**
+   * Verifies that calling a method with a default parameter whose type is a transitive dependency
+   * (not directly declared) does NOT trigger a strict deps violation.
+   *
+   * This requires a two-step compilation to isolate the call-site check from the declaration:
+   * 1. **Run 1**: Compiles [CompanionLib] (which explicitly names [DummyDependency]) with
+   *    [DummyDependency] declared as allowed in [strict_deps.rsp].
+   * 2. **Run 2**: Compiles [TestClass] calling `useDefault()`. [DummyDependency] is on the
+   *    classpath but **omitted** from [strict_deps.rsp] (transitive leak).
+   *
+   * Soong classifies the call-site reference as implicit and successfully compiles it with no
+   * strict deps violations.
+   */
+  private fun runDefaultParameterTest(passExplicitParameter: Boolean, expectViolation: Boolean) {
+    val suffix = if (passExplicitParameter) "_explicit" else "_implicit"
+    // 1. Compile CompanionLib first (depends on dummyJar, allowed)
+    val populatedRsp = createRspFile("populated_default$suffix.rsp", dummyJar.path)
+    val companionOut = tempFolder.newFolder("companion_out$suffix")
+    val companionSource =
+        """
+        package com.example
+        class CompanionLib {
+            fun useDefault(d: DummyDependency = DummyDependency()) {}
+        }
+        """
+            .trimIndent()
+
+    compileWithPlugin(
+        sourceCode = companionSource,
+        rspPath = populatedRsp.absolutePath,
+        outputDir = companionOut,
+        sourceFileName = "CompanionLib.kt",
+    )
+
+    // 2. Compile TestClass (dummyJar is on classpath but not allowed)
+    val companionRelPath = companionOut.relativeTo(File("").absoluteFile).path
+    val callerRsp = createRspFile("caller_default$suffix.rsp", companionRelPath)
+
+    val callExpression =
+        if (passExplicitParameter) {
+          "CompanionLib().useDefault(DummyDependency())"
+        } else {
+          "CompanionLib().useDefault()"
+        }
+
+    val callerSource =
+        """
+        package com.example
+        class TestClass {
+            fun runTest() {
+                $callExpression
+            }
+        }
+        """
+            .trimIndent()
+
+    val runtimeClassPath = System.getProperty("java.class.path")
+    val cpString =
+        "${companionOut.absolutePath}${File.pathSeparator}${dummyJar.absolutePath}${File.pathSeparator}$runtimeClassPath"
+
+    val output =
+        compileWithPlugin(
+            sourceCode = callerSource,
+            rspPath = callerRsp.absolutePath,
+            customClasspath = cpString,
+        )
+
+    if (expectViolation) {
+      assertTrue(
+          "Expected Strict Dependencies violation when explicitly passing transitive DummyDependency parameter. Output: $output",
+          output.contains("error:") &&
+              output.contains("Strict Dependencies Violation") &&
+              output.contains("DummyDependency"),
+      )
+    } else {
+      if (output.contains("Strict Dependencies Violation")) {
+        fail("Found unexpected violation for default parameter call: " + output)
+      }
+    }
+  }
+
+  @Test
+  fun testDefaultParameterTransitiveOmittedAllowed() {
+    runDefaultParameterTest(passExplicitParameter = false, expectViolation = false)
+  }
+
+  @Test
+  fun testDefaultParameterTransitiveOmittedExplicitPassedViolation() {
+    runDefaultParameterTest(passExplicitParameter = true, expectViolation = true)
+  }
+
+  /**
+   * Verifies that inheriting a class/interface whose supertype is a transitive dependency (not
+   * directly declared) correctly triggers a strict deps violation.
+   * 1. Compile SuperClassLib (DummyDependency is direct and allowed)
+   * 2. Compile ClassLib extending SuperClass (SuperClassLib is allowed, but DummyDependency is
+   *    omitted)
+   */
+  @Test
+  fun testSuperTypeTransitiveViolation() {
+    // 1. Compile SuperClass first (depends on dummyJar, allowed)
+    val populatedRsp = createRspFile("populated_super.rsp", dummyJar.path)
+    val superClassOut = tempFolder.newFolder("superclass_out")
+    val superClassSource =
+        """
+        package com.example
+        open class SuperClass : DummyDependency()
+        """
+            .trimIndent()
+
+    compileWithPlugin(
+        sourceCode = superClassSource,
+        rspPath = populatedRsp.absolutePath,
+        outputDir = superClassOut,
+        sourceFileName = "SuperClass.kt",
+    )
+
+    // 2. Compile SubClass extending SuperClass (SuperClassLib is allowed, dummyJar is omitted)
+    val superClassRelPath = superClassOut.relativeTo(File("").absoluteFile).path
+    val callerRsp = createRspFile("subclass.rsp", superClassRelPath)
+
+    val subClassSource =
+        """
+        package com.example
+        class SubClass : SuperClass()
+        """
+            .trimIndent()
+
+    val runtimeClassPath = System.getProperty("java.class.path")
+    val cpString =
+        "${superClassOut.absolutePath}${File.pathSeparator}${dummyJar.absolutePath}${File.pathSeparator}$runtimeClassPath"
+
+    val output =
+        compileWithPlugin(
+            sourceCode = subClassSource,
+            rspPath = callerRsp.absolutePath,
+            customClasspath = cpString,
+        )
+
+    assertTrue(
+        "Expected Strict Dependencies violation for transitive supertype DummyDependency. Output: $output",
+        output.contains("error:") &&
+            output.contains("Strict Dependencies Violation") &&
+            output.contains("DummyDependency"),
+    )
+  }
+
+  private fun createRspFile(name: String, vararg allowedJars: String): File {
+    val rspFile = tempFolder.newFile(name)
+    val baseDir = File("").absoluteFile
+    val list = allowedJars.toMutableList()
+    System.getProperty("java.class.path").split(File.pathSeparatorChar).forEach {
+      if (it.endsWith(".jar")) {
+        val p = File(it).absoluteFile
+        list.add(p.relativeTo(baseDir).path)
+      }
+    }
+    rspFile.writeText(list.joinToString("\n"))
+    return rspFile
   }
 }

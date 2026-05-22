@@ -63,6 +63,9 @@ internal class CallableChecker(
             context,
             reporter,
             declaration.source,
+            // For extension declarations (e.g. fun String.foo()), the receiver type (`String`)
+            // is explicitly part of the extension declaration signature, so `isExplicit` evaluates
+            // to `true` to enforce direct dependency validation.
             isExplicit = declaration.isExtension,
         )
       }
